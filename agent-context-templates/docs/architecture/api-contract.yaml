@@ -1,0 +1,351 @@
+# API Contract (Layer 2c)
+# Standard: OpenAPI 3.0 (https://spec.openapis.org/oas/v3.0.0)
+# Scope: Persistent — update when endpoints are added, changed or removed
+# ─────────────────────────────────────────────────────────────────────────
+#
+# WHY THIS MATTERS FOR AGENTS:
+# Without an API contract, agents invent their own endpoint shapes,
+# error formats, and auth patterns — inconsistent with the rest of the
+# system. This file ensures every new endpoint follows the same conventions.
+#
+# HOW TO USE:
+# The "Agent Conventions" section at the top is the most important part.
+# Read it before implementing any endpoint. The paths section shows
+# worked examples — add your real endpoints below the examples.
+# ─────────────────────────────────────────────────────────────────────────
+
+openapi: 3.0.0
+
+info:
+  title: "[Your System Name] API"
+  version: "1.0.0"
+  description: |
+    ## Agent Conventions — READ BEFORE IMPLEMENTING ANY ENDPOINT
+
+    ### Base URL
+    All endpoints are prefixed with: /api/v1
+
+    ### Authentication
+    All endpoints (except /auth/login and /auth/refresh) require:
+      Authorization: Bearer <accessToken>
+    Return 401 if token is missing or invalid.
+    Return 403 if token is valid but user lacks permission.
+
+    ### Request Format
+    Content-Type: application/json for all POST/PUT/PATCH requests.
+
+    ### Response Format — Success
+    Single resource:
+      { "data": { ...resource } }
+    List (paginated):
+      { "data": [...resources], "meta": { "total": 0, "page": 1, "limit": 20 } }
+    Created resource:
+      { "data": { ...resource } }  with HTTP 201
+
+    ### Response Format — Error
+    ALL errors use this shape — no exceptions:
+      {
+        "error": {
+          "code": "ERROR_CODE",
+          "message": "Human readable message",
+          "details": [                    (optional — for validation errors)
+            { "field": "email", "message": "Must be a valid email address" }
+          ]
+        }
+      }
+
+    ### Standard Error Codes
+    | HTTP | Code                  | When to use                              |
+    |------|-----------------------|------------------------------------------|
+    | 400  | VALIDATION_ERROR      | Input failed validation                  |
+    | 401  | UNAUTHORIZED          | Missing or invalid auth token            |
+    | 403  | FORBIDDEN             | Valid token but insufficient permission  |
+    | 404  | NOT_FOUND             | Resource does not exist                  |
+    | 409  | CONFLICT              | Duplicate / unique constraint violation  |
+    | 422  | UNPROCESSABLE_ENTITY  | Business rule violation                  |
+    | 500  | INTERNAL_ERROR        | Unexpected server error                  |
+
+    ### Pagination
+    All list endpoints accept: ?page=1&limit=20
+    Default: page=1, limit=20, max limit=100
+
+    ### Dates
+    All dates in ISO 8601 format: 2024-01-15T10:30:00Z
+    Never return Unix timestamps.
+
+    ### Soft Deletes
+    Never expose soft-deleted records in list endpoints unless
+    ?include_deleted=true is explicitly passed by an admin user.
+
+    ### Idempotency
+    POST requests that create resources should accept an optional
+    Idempotency-Key header to prevent duplicate creation on retry.
+
+servers:
+  - url: http://localhost:3001
+    description: Local development
+  - url: https://api.staging.[yourdomain].com
+    description: Staging
+  - url: https://api.[yourdomain].com
+    description: Production
+
+# ─────────────────────────────────────────────────────────────────────────
+# COMPONENTS — Reusable schemas. Define once, reference everywhere.
+# ─────────────────────────────────────────────────────────────────────────
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+
+    # ── Pagination Meta ───────────────────────────────────────────────────
+    PaginationMeta:
+      type: object
+      properties:
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+
+    # ── Standard Error ────────────────────────────────────────────────────
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                  message:
+                    type: string
+
+    # ── Example Resource: Customer ────────────────────────────────────────
+    Customer:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        status:
+          type: string
+          enum: [active, suspended, churned]
+        account_owner:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    # ── Add your resource schemas here ────────────────────────────────────
+    # [ResourceName]:
+    #   type: object
+    #   properties:
+    #     ...
+
+security:
+  - BearerAuth: []
+
+# ─────────────────────────────────────────────────────────────────────────
+# PATHS — Worked examples + your actual endpoints
+# ─────────────────────────────────────────────────────────────────────────
+
+paths:
+
+  # ── Auth (no bearer token required) ──────────────────────────────────
+  /api/v1/auth/login:
+    post:
+      summary: Authenticate user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+            example:
+              email: "user@example.com"
+              password: "securepassword"
+      responses:
+        "200":
+          description: Authentication successful
+          content:
+            application/json:
+              example:
+                data:
+                  accessToken: "eyJhbGciOiJIUzI1NiJ9..."
+                  refreshToken: "eyJhbGciOiJIUzI1NiJ9..."
+                  expiresIn: 3600
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              example:
+                error:
+                  code: "UNAUTHORIZED"
+                  message: "Invalid email or password"
+
+  # ── Customers ─────────────────────────────────────────────────────────
+  /api/v1/customers:
+    get:
+      summary: List customers (paginated)
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, suspended, churned]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Search by name or email (partial match)
+      responses:
+        "200":
+          description: Paginated list of customers
+          content:
+            application/json:
+              example:
+                data:
+                  - id: "550e8400-e29b-41d4-a716-446655440000"
+                    name: "Acme Corp"
+                    email: "contact@acme.com"
+                    status: "active"
+                    account_owner: null
+                    created_at: "2024-01-15T10:30:00Z"
+                    updated_at: "2024-01-15T10:30:00Z"
+                meta:
+                  total: 150
+                  page: 1
+                  limit: 20
+
+    post:
+      summary: Create a new customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                name:
+                  type: string
+                  maxLength: 200
+                email:
+                  type: string
+                  format: email
+                account_owner:
+                  type: string
+                  format: uuid
+            example:
+              name: "Acme Corp"
+              email: "contact@acme.com"
+      responses:
+        "201":
+          description: Customer created
+          content:
+            application/json:
+              example:
+                data:
+                  id: "550e8400-e29b-41d4-a716-446655440000"
+                  name: "Acme Corp"
+                  email: "contact@acme.com"
+                  status: "active"
+                  created_at: "2024-01-15T10:30:00Z"
+                  updated_at: "2024-01-15T10:30:00Z"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              example:
+                error:
+                  code: "VALIDATION_ERROR"
+                  message: "Invalid input"
+                  details:
+                    - field: "email"
+                      message: "Must be a valid email address"
+        "409":
+          description: Email already exists
+          content:
+            application/json:
+              example:
+                error:
+                  code: "CONFLICT"
+                  message: "A customer with this email already exists"
+
+  /api/v1/customers/{id}:
+    get:
+      summary: Get a single customer by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Customer found
+          content:
+            application/json:
+              example:
+                data:
+                  id: "550e8400-e29b-41d4-a716-446655440000"
+                  name: "Acme Corp"
+                  email: "contact@acme.com"
+                  status: "active"
+        "404":
+          description: Customer not found
+          content:
+            application/json:
+              example:
+                error:
+                  code: "NOT_FOUND"
+                  message: "Customer not found"
+
+  # ── Add your endpoints below ──────────────────────────────────────────
+  # /api/v1/[resource]:
+  #   get: ...
+  #   post: ...
